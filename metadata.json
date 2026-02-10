@@ -1,0 +1,7 @@
+{
+  "name": "Copy of Saylani AI Registration & Support",
+  "description": "A comprehensive AI-powered registration system with digital ID generation and multilingual Gemini-based support.",
+  "requestFramePermissions": [
+    "camera"
+  ]
+}
