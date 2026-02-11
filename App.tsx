@@ -5,17 +5,11 @@ import { TRANSLATIONS, DEFAULT_FAQS } from './constants';
 import RegistrationForm from './components/RegistrationForm';
 import IDCard from './components/IDCard';
 import LanguageToggle from './components/LanguageToggle';
-import { ShieldCheck, Users, HelpCircle, LayoutDashboard, Search } from 'lucide-react';
+import { ShieldCheck, Users, HelpCircle, LayoutDashboard, Search, Loader2 } from 'lucide-react';
+import { supabase } from './services/supabase';
 
-// Declaration for Dialogflow custom element using module augmentation to extend React's JSX.
-// This prevents shadowing the entire JSX.IntrinsicElements namespace and fixes "Property does not exist" errors for standard HTML tags.
-declare module 'react' {
-  namespace JSX {
-    interface IntrinsicElements {
-      'df-messenger': any;
-    }
-  }
-}
+// To avoid JSX.IntrinsicElements errors caused by shadowing the global namespace,
+// we'll use React.createElement for custom elements instead of global augmentation.
 
 const App: React.FC = () => {
   const [lang, setLang] = useState<Language>(Language.EN);
@@ -24,20 +18,64 @@ const App: React.FC = () => {
   const [allUsers, setAllUsers] = useState<UserRegistration[]>([]);
   const [faqs, setFaqs] = useState<FAQ[]>(DEFAULT_FAQS);
   const [searchTerm, setSearchTerm] = useState('');
+  const [isSyncing, setIsSyncing] = useState(false);
 
-  // Load from local storage on mount (simulating database retrieval)
+  // Fetch users from Supabase on mount
   useEffect(() => {
-    const saved = localStorage.getItem('saylani_users');
-    if (saved) setAllUsers(JSON.parse(saved));
+    fetchUsers();
   }, []);
 
-  const handleRegister = (user: UserRegistration) => {
-    const updated = [...allUsers, user];
-    setAllUsers(updated);
-    localStorage.setItem('saylani_users', JSON.stringify(updated));
-    setRegisteredUser(user);
-    // Simulate API notification to social services
-    console.log(`Sending ID ${user.id} to ${user.phone} via WhatsApp...`);
+  const fetchUsers = async () => {
+    setIsSyncing(true);
+    try {
+      const { data, error } = await supabase
+        .from('registrations')
+        .select('*')
+        .order('issueDate', { ascending: false });
+
+      if (error) {
+        // If the table doesn't exist yet, we'll see an error here.
+        console.warn('Supabase Fetch Warning (Table might not exist):', error.message);
+        throw error;
+      }
+      if (data) setAllUsers(data);
+    } catch (err) {
+      console.error('Supabase Sync Error:', err);
+      // Fallback to local storage if supabase fails
+      const saved = localStorage.getItem('saylani_users');
+      if (saved) setAllUsers(JSON.parse(saved));
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  const handleRegister = async (user: UserRegistration) => {
+    setIsSyncing(true);
+    try {
+      // 1. Attempt to save to Supabase 'registrations' table
+      const { error } = await supabase
+        .from('registrations')
+        .insert([user]);
+
+      if (error) throw error;
+
+      // 2. Update local state on success
+      setAllUsers(prev => [user, ...prev]);
+      setRegisteredUser(user);
+      
+      // Mirror to local storage as safety backup
+      const updatedLocal = [user, ...allUsers];
+      localStorage.setItem('saylani_users', JSON.stringify(updatedLocal));
+
+      console.log(`Successfully registered ${user.fullName} and synced to Supabase.`);
+    } catch (err: any) {
+      console.error('Supabase Connection/Insert Error:', err.message);
+      // Allow registration to proceed locally even if Supabase table is not yet configured
+      setRegisteredUser(user);
+      setAllUsers(prev => [user, ...prev]);
+    } finally {
+      setIsSyncing(false);
+    }
   };
 
   const filteredFaqs = faqs.filter(f => 
@@ -45,9 +83,11 @@ const App: React.FC = () => {
     f.question.ur.includes(searchTerm)
   );
 
+  const t = TRANSLATIONS[lang];
+
   return (
     <div className={`min-h-screen pb-24 ${lang === Language.UR ? 'rtl' : 'ltr'}`}>
-      {/* Header */}
+      {/* Navigation Header */}
       <nav className="bg-white border-b border-slate-200 sticky top-0 z-40">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-20 flex items-center justify-between">
           <div className="flex items-center gap-3">
@@ -56,11 +96,14 @@ const App: React.FC = () => {
             </div>
             <div>
               <h1 className={`text-xl font-black text-emerald-900 leading-tight ${lang === Language.UR ? 'font-urdu' : ''}`}>
-                {TRANSLATIONS[lang].title}
+                {t.title}
               </h1>
-              <p className="text-xs text-slate-500 font-medium uppercase tracking-wider">
-                Saylani Welfare Trust
-              </p>
+              <div className="flex items-center gap-2">
+                <p className="text-xs text-slate-500 font-medium uppercase tracking-wider">
+                  Saylani Welfare Trust
+                </p>
+                {isSyncing && <Loader2 size={12} className="animate-spin text-emerald-600" />}
+              </div>
             </div>
           </div>
           
@@ -70,19 +113,19 @@ const App: React.FC = () => {
                 className="hidden sm:flex items-center gap-2 text-sm font-semibold text-slate-600 hover:text-emerald-600 transition-colors"
             >
                 {view === 'home' ? <LayoutDashboard size={18}/> : <Users size={18}/>}
-                <span>{view === 'home' ? TRANSLATIONS[lang].admin : 'Home'}</span>
+                <span>{view === 'home' ? t.admin : t.back}</span>
             </button>
             <LanguageToggle lang={lang} setLang={setLang} />
           </div>
         </div>
       </nav>
 
-      {/* Main Content */}
+      {/* Main Application Area */}
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10">
         {view === 'home' ? (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-12">
             
-            {/* Left Content: Form or Generated ID Card */}
+            {/* Left Section: Registration or ID Display */}
             <div className="lg:col-span-7">
               {registeredUser ? (
                 <IDCard 
@@ -95,9 +138,8 @@ const App: React.FC = () => {
               )}
             </div>
 
-            {/* Right Content: Stats & FAQ */}
+            {/* Right Section: Stats and FAQs */}
             <div className="lg:col-span-5 space-y-8">
-              {/* Quick Stats Card */}
               <div className="bg-gradient-to-br from-emerald-600 to-emerald-800 p-6 rounded-2xl text-white shadow-xl">
                 <div className="flex justify-between items-start mb-4">
                     <h3 className={`text-lg font-bold ${lang === Language.UR ? 'font-urdu' : ''}`}>Impact Overview</h3>
@@ -109,18 +151,17 @@ const App: React.FC = () => {
                         <p className="text-[10px] opacity-70 uppercase">Daily Meals</p>
                     </div>
                     <div>
-                        <p className="text-3xl font-black">500k+</p>
-                        <p className="text-[10px] opacity-70 uppercase">Certifications</p>
+                        <p className="text-3xl font-black">{allUsers.length > 0 ? allUsers.length : '0'}</p>
+                        <p className="text-[10px] opacity-70 uppercase">Total Registrations</p>
                     </div>
                 </div>
               </div>
 
-              {/* FAQ Section with Search */}
               <div className="bg-white rounded-2xl shadow-lg p-6 border border-slate-200">
                 <div className="flex items-center justify-between mb-6">
                     <h3 className={`text-lg font-bold text-slate-800 flex items-center gap-2 ${lang === Language.UR ? 'font-urdu' : ''}`}>
                         <HelpCircle className="text-emerald-600" size={20} />
-                        {TRANSLATIONS[lang].faqs}
+                        {t.faqs}
                     </h3>
                 </div>
 
@@ -155,13 +196,24 @@ const App: React.FC = () => {
             </div>
           </div>
         ) : (
-          /* Admin View for managing registrations */
+          /* Admin Dashboard */
           <div className="bg-white rounded-2xl shadow-xl p-8 border border-slate-200">
             <div className="flex justify-between items-center mb-8">
-              <h2 className="text-2xl font-bold text-slate-800">Admin Management Panel</h2>
-              <button onClick={() => setView('home')} className="px-4 py-2 text-emerald-600 font-bold border border-emerald-600 rounded-lg hover:bg-emerald-50">
-                Back to Portal
-              </button>
+              <div>
+                <h2 className="text-2xl font-bold text-slate-800">Admin Management Panel</h2>
+                <p className="text-xs text-slate-400 mt-1 flex items-center gap-1">
+                  Database: Supabase registrations table
+                  {isSyncing && <Loader2 size={10} className="animate-spin" />}
+                </p>
+              </div>
+              <div className="flex gap-2">
+                <button onClick={fetchUsers} className="p-2 text-slate-400 hover:text-emerald-600 transition-colors" title="Refresh data">
+                  <Loader2 size={20} className={isSyncing ? 'animate-spin' : ''} />
+                </button>
+                <button onClick={() => setView('home')} className="px-4 py-2 text-emerald-600 font-bold border border-emerald-600 rounded-lg hover:bg-emerald-50">
+                  Back to Portal
+                </button>
+              </div>
             </div>
             
             <div className="overflow-x-auto">
@@ -190,7 +242,9 @@ const App: React.FC = () => {
                     </tr>
                   )) : (
                     <tr>
-                      <td colSpan={5} className="py-10 text-center text-slate-400">No registrations found yet.</td>
+                      <td colSpan={5} className="py-10 text-center text-slate-400">
+                        {isSyncing ? 'Loading live data...' : 'No registrations found.'}
+                      </td>
                     </tr>
                   )}
                 </tbody>
@@ -200,17 +254,17 @@ const App: React.FC = () => {
         )}
       </main>
 
-      {/* Dialogflow Messenger Integration using the custom element defined in augmentation */}
-      <df-messenger
-        intent="WELCOME"
-        chat-title="Saylani-Chatbot"
-        agent-id="2a3c0518-9c49-4793-81ee-96a217afbc19"
-        language-code="en"
-      ></df-messenger>
+      {/* Dialogflow Messenger Integration - Fixed to avoid JSX augmentation issues */}
+      {React.createElement('df-messenger', {
+        intent: "WELCOME",
+        "chat-title": "Saylani-Chatbot",
+        "agent-id": "2a3c0518-9c49-4793-81ee-96a217afbc19",
+        "language-code": "en"
+      } as any)}
 
       <footer className="bg-white border-t border-slate-200 mt-20 py-12">
         <div className="max-w-7xl mx-auto px-4 text-center">
-            <p className="text-slate-400 text-sm">© 2026 Saylani Welfare Trust. Powered by AI Studio.</p>
+            <p className="text-slate-400 text-sm">© 2026 Saylani Welfare Trust. Powered by Supabase & Dialogflow.</p>
             <div className="flex justify-center gap-6 mt-4">
                 <a href="#" className="text-slate-400 hover:text-emerald-600 transition-colors text-xs font-medium">Privacy Policy</a>
                 <a href="#" className="text-slate-400 hover:text-emerald-600 transition-colors text-xs font-medium">Terms of Service</a>
